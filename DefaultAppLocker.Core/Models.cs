@@ -48,10 +48,11 @@ public sealed record SnapshotProfile
     public string Id { get; init; } = Guid.NewGuid().ToString("N");
     public string Alias { get; set; } = "未命名快照";
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.Now;
+    public DateTimeOffset? UpdatedAt { get; set; }
     public DefaultAppSnapshot Snapshot { get; set; } = new();
 
     [JsonIgnore]
-    public string DisplayName => $"{CreatedAt:yyyy-MM-dd HH:mm:ss}  {Alias}";
+    public string DisplayName => $"{(UpdatedAt ?? CreatedAt):yyyy-MM-dd HH:mm:ss}  {Alias}";
     public override string ToString() => DisplayName;
 }
 

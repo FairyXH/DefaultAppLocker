@@ -155,7 +155,7 @@ public sealed class ConfigurationStore
     public List<SnapshotProfile> LoadSnapshotProfiles()
     {
         return LoadProfiles<SnapshotProfile>(SnapshotProfilesDirectory)
-            .OrderByDescending(p => p.CreatedAt)
+            .OrderByDescending(p => p.UpdatedAt ?? p.CreatedAt)
             .ToList();
     }
 
@@ -287,7 +287,12 @@ public sealed class AssociationService
 {
     public DefaultAppSnapshot Merge(DefaultAppSnapshot snapshot, IEnumerable<OverrideAssociation> overrides)
     {
-        var map = snapshot.Associations.ToDictionary(KeyOf, StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, AppAssociation>(StringComparer.OrdinalIgnoreCase);
+        foreach (var association in snapshot.Associations)
+        {
+            // 导入配置或手工编辑可能产生重复键；后出现的条目覆盖前者，不能抛异常。
+            map[KeyOf(association)] = association;
+        }
         foreach (var item in overrides)
         {
             var identifier = item.Kind == AssociationKind.FileExtension
@@ -313,15 +318,16 @@ public sealed class AssociationService
     {
         var currentMap = current.Associations.ToDictionary(KeyOf, StringComparer.OrdinalIgnoreCase);
         var targetMap = target.Associations.ToDictionary(KeyOf, StringComparer.OrdinalIgnoreCase);
-        var keys = currentMap.Keys.Union(targetMap.Keys, StringComparer.OrdinalIgnoreCase).OrderBy(k => k, StringComparer.OrdinalIgnoreCase);
+        // 只比较目标快照里的条目：本工具是“锁定已配置的关联”，
+        // 不负责删除目标里没有的现有关联。若比较 current-only 项，
+        // ApplyAsync 又无法移除它们，持续锁定会每分钟重复报同一条差异。
         var diffs = new List<AssociationDiff>();
-        foreach (var key in keys)
+        foreach (var key in targetMap.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
         {
             currentMap.TryGetValue(key, out var currentAssoc);
-            targetMap.TryGetValue(key, out var targetAssoc);
-            if (string.Equals(currentAssoc?.ProgId, targetAssoc?.ProgId, StringComparison.OrdinalIgnoreCase)) continue;
-            var assoc = targetAssoc ?? currentAssoc!;
-            diffs.Add(new AssociationDiff(assoc.Identifier, assoc.Kind, currentAssoc?.ProgId, targetAssoc?.ProgId));
+            var targetAssoc = targetMap[key];
+            if (string.Equals(currentAssoc?.ProgId, targetAssoc.ProgId, StringComparison.OrdinalIgnoreCase)) continue;
+            diffs.Add(new AssociationDiff(targetAssoc.Identifier, targetAssoc.Kind, currentAssoc?.ProgId, targetAssoc.ProgId));
         }
         return diffs;
     }
@@ -355,6 +361,8 @@ public sealed class ProcessRunner : IProcessRunner
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
+            ErrorDialog = false,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
@@ -391,11 +399,53 @@ public sealed class SetUserFtaService
             return new ApplyResult(false, -1, string.Empty, message, string.Empty);
         }
 
+        CleanupOldConfigFiles();
         var configPath = Path.Combine(Path.GetTempPath(), $"DefaultAppLocker-{Guid.NewGuid():N}.txt");
-        await File.WriteAllTextAsync(configPath, _associationService.GenerateSetUserFtaConfig(snapshot), Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+        // SetUserFTA 不接受 BOM；Encoding.UTF8 在某些运行时可能带 BOM，这里显式关闭。
+        await File.WriteAllTextAsync(configPath, _associationService.GenerateSetUserFtaConfig(snapshot), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken).ConfigureAwait(false);
         _store.AppendLog($"调用 SetUserFTA: \"{ToolPath}\" \"{configPath}\"");
         var result = await _runner.RunAsync(ToolPath, $"\"{configPath}\"", cancellationToken).ConfigureAwait(false);
+        var success = result.ExitCode == 0;
         _store.AppendLog($"SetUserFTA ExitCode={result.ExitCode}; Output={result.Output.Trim()}; Error={result.Error.Trim()}");
-        return new ApplyResult(result.ExitCode == 0, result.ExitCode, result.Output, result.Error, configPath);
+        if (success)
+        {
+            TryDelete(configPath);
+        }
+        return new ApplyResult(success, result.ExitCode, result.Output, result.Error, success ? string.Empty : configPath);
+    }
+
+    private static void CleanupOldConfigFiles()
+    {
+        try
+        {
+            var cutoff = DateTime.UtcNow.AddDays(-1);
+            foreach (var file in Directory.EnumerateFiles(Path.GetTempPath(), "DefaultAppLocker-*.txt"))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) < cutoff) File.Delete(file);
+                }
+                catch
+                {
+                    // 忽略被占用或权限不足的临时文件。
+                }
+            }
+        }
+        catch
+        {
+            // 临时目录不可枚举时不影响主流程。
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch
+        {
+            // 临时文件清理失败不应让应用失败。
+        }
     }
 }

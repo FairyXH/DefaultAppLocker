@@ -54,7 +54,9 @@ public sealed class DefaultAppLockerCommandLine
             if (map.TryGetValue("apply-snapshot", out var snapshotSelector))
             {
                 var profile = ResolveSnapshotProfile(RequireValue("--apply-snapshot", snapshotSelector));
-                var result = await new SetUserFtaService(_store, _associationService).ApplyAsync(profile.Snapshot, cancellationToken).ConfigureAwait(false);
+                var config = _store.LoadConfig();
+                var target = _associationService.Merge(profile.Snapshot, config.Override);
+                var result = await new SetUserFtaService(_store, _associationService).ApplyAsync(target, cancellationToken).ConfigureAwait(false);
                 return new CommandLineResult(true, result.Success ? 0 : Math.Max(1, result.ExitCode), result.Success ? $"已应用配置快照：{profile.Alias}" : result.Error);
             }
             if (map.TryGetValue("apply-template", out var templateSelector))
@@ -67,7 +69,9 @@ public sealed class DefaultAppLockerCommandLine
             }
             if (map.ContainsKey("restore"))
             {
-                var result = await new SetUserFtaService(_store, _associationService).ApplyAsync(_store.LoadConfig().Snapshot, cancellationToken).ConfigureAwait(false);
+                var config = _store.LoadConfig();
+                var target = _associationService.Merge(config.Snapshot, config.Override);
+                var result = await new SetUserFtaService(_store, _associationService).ApplyAsync(target, cancellationToken).ConfigureAwait(false);
                 return new CommandLineResult(true, result.Success ? 0 : Math.Max(1, result.ExitCode), result.Success ? "已恢复当前配置快照。" : result.Error);
             }
             if (map.ContainsKey("lock-monitor"))

@@ -48,7 +48,11 @@ public sealed class LockingService
         var diffs = service.Compare(current, target);
         if (diffs.Count == 0) return;
         _store.AppendLog($"持续锁定检测到 {diffs.Count} 项差异，开始恢复。");
-        await new SetUserFtaService(_store, service).ApplyAsync(target, cancellationToken).ConfigureAwait(false);
+        var result = await new SetUserFtaService(_store, service).ApplyAsync(target, cancellationToken).ConfigureAwait(false);
+        if (!result.Success)
+        {
+            _store.AppendLog($"持续锁定恢复失败：ExitCode={result.ExitCode}; {result.Error}");
+        }
     }
 
     private async Task<(bool Success, string Message)> CreateTaskAsync(string name, string args, string schedule, int modifier, CancellationToken cancellationToken)

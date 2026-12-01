@@ -58,6 +58,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ToggleContinuousTaskCommand = new AsyncRelayCommand(ToggleContinuousTaskAsync, () => !IsBusy);
         ShowHelpCommand = new RelayCommand<string>(text => HelpText = string.IsNullOrWhiteSpace(text) ? "将鼠标放在按钮上查看功能说明。" : text);
         SaveSnapshotProfileCommand = new RelayCommand(SaveSnapshotProfile);
+        OverwriteSnapshotProfileCommand = new RelayCommand(OverwriteSnapshotProfile, () => SelectedSnapshotProfile is not null);
         ApplySnapshotProfileCommand = new AsyncRelayCommand(ApplySnapshotProfileAsync, () => !IsBusy && SelectedSnapshotProfile is not null);
         RenameSnapshotProfileCommand = new RelayCommand(RenameSnapshotProfile, () => SelectedSnapshotProfile is not null);
         DeleteSnapshotProfileCommand = new RelayCommand(DeleteSnapshotProfile, () => SelectedSnapshotProfile is not null);
@@ -95,6 +96,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ICommand ToggleContinuousTaskCommand { get; }
     public ICommand ShowHelpCommand { get; }
     public ICommand SaveSnapshotProfileCommand { get; }
+    public ICommand OverwriteSnapshotProfileCommand { get; }
     public ICommand ApplySnapshotProfileCommand { get; }
     public ICommand RenameSnapshotProfileCommand { get; }
     public ICommand DeleteSnapshotProfileCommand { get; }
@@ -136,7 +138,7 @@ DefaultAppLocker 是 Windows 默认应用配置管理器。软件不替代 Windo
 三、推荐工作流
 1. 首先在 Windows 设置中完成默认应用选择。
 2. 回到本软件点击“重新扫描当前配置”。
-3. 在“配置快照”页输入别名并保存为快照配置。
+3. 在“配置快照”页输入别名并保存为快照配置；若已有快照需要更新，选中后点“用当前配置覆盖选中快照”，只更新快照文件，不立即修改系统关联。
 4. 如需批量模板化设置，在“快捷配置”页配置模板覆盖，并保存为“默认应用模板方案”。
 5. 需要恢复时，从下拉框选择快照或模板方案并一键应用。
 
@@ -368,6 +370,36 @@ DefaultAppLocker.exe --help 或 --?：显示命令行帮助。
         var p = _store.CreateSnapshotProfile(snapshot, SnapshotAlias);
         _config.Settings.SelectedSnapshotProfileId = p.Id; SaveConfig(); ReloadProfiles(p.Id, null); Status = $"已新建快照配置：{p.Alias}"; ShowToast("快照已保存");
     }
+
+    private void OverwriteSnapshotProfile()
+    {
+        if (SelectedSnapshotProfile is null) return;
+        _store.AppendLog($"UI: 请求用当前配置覆盖快照 {SelectedSnapshotProfile.Alias}");
+        var confirm = MessageBox.Show(
+            $"用当前用户的默认应用关联覆盖快照“{SelectedSnapshotProfile.Alias}”？\r\n\r\n这只更新保存的快照，不会立即修改系统关联。",
+            "确认覆盖快照",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        _store.AppendLog($"UI: 覆盖快照确认结果={confirm}");
+        if (confirm != MessageBoxResult.Yes) return;
+
+        var snapshot = _scanner.ScanCurrentUser();
+        SelectedSnapshotProfile.Snapshot = snapshot;
+        SelectedSnapshotProfile.UpdatedAt = DateTimeOffset.Now;
+        _store.SaveSnapshotProfile(SelectedSnapshotProfile);
+
+        if (string.Equals(_config.Settings.SelectedSnapshotProfileId, SelectedSnapshotProfile.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            _config.Snapshot = snapshot;
+            _currentSnapshot = snapshot;
+            SaveConfig();
+            RefreshAssociations(_associationService.Merge(_config.Snapshot, _config.Override));
+        }
+
+        ReloadProfiles(SelectedSnapshotProfile.Id, null);
+        Status = $"已用当前配置覆盖快照：{SelectedSnapshotProfile.Alias}";
+        ShowToast("快照已覆盖");
+    }
     private async Task ApplySnapshotProfileAsync()
     {
         if (SelectedSnapshotProfile is null) return;
@@ -487,11 +519,32 @@ DefaultAppLocker.exe --help 或 --?：显示命令行帮助。
         _toastTimer.Start();
     }
 
-    private void RefreshAssociations(DefaultAppSnapshot snapshot) => Application.Current.Dispatcher.Invoke(() => { Associations.Clear(); foreach (var assoc in snapshot.Associations) { var source = _config.Override.Any(o => string.Equals(o.Identifier, assoc.Identifier, StringComparison.OrdinalIgnoreCase)) ? "快捷覆盖" : "快照"; Associations.Add(new AssociationRow(assoc.Identifier, assoc.Kind.ToString(), assoc.ProgId, assoc.ApplicationName ?? string.Empty, source)); } OnPropertyChanged(nameof(AssociationCount)); OnPropertyChanged(nameof(OverrideCount)); OnPropertyChanged(nameof(LastSnapshotText)); OnPropertyChanged(nameof(SetUserFtaAvailable)); OnPropertyChanged(nameof(SetUserFtaStatus)); });
+    private void RefreshAssociations(DefaultAppSnapshot snapshot)
+    {
+        var overrideKeys = new HashSet<string>(
+            _config.Override.Select(o => o.Kind == AssociationKind.FileExtension
+                ? AppAssociation.NormalizeExtension(o.Identifier)
+                : o.Identifier.Trim().ToLowerInvariant()),
+            StringComparer.OrdinalIgnoreCase);
+        Application.Current.Dispatcher.Invoke(() =>
+        {
+            Associations.Clear();
+            foreach (var assoc in snapshot.Associations)
+            {
+                var source = overrideKeys.Contains(assoc.NormalizedIdentifier) ? "快捷覆盖" : "快照";
+                Associations.Add(new AssociationRow(assoc.Identifier, assoc.Kind.ToString(), assoc.ProgId, assoc.ApplicationName ?? string.Empty, source));
+            }
+            OnPropertyChanged(nameof(AssociationCount));
+            OnPropertyChanged(nameof(OverrideCount));
+            OnPropertyChanged(nameof(LastSnapshotText));
+            OnPropertyChanged(nameof(SetUserFtaAvailable));
+            OnPropertyChanged(nameof(SetUserFtaStatus));
+        });
+    }
     private void SaveConfig() => _store.SaveConfig(_config);
     private async Task RunBusyAsync(Action action) => await RunBusyAsync(() => { action(); return Task.CompletedTask; }).ConfigureAwait(false);
     private async Task RunBusyAsync(Func<Task> action) { if (IsBusy) return; IsBusy = true; try { await action().ConfigureAwait(true); } catch (Exception ex) { _store.AppendLog(ex.ToString()); Status = "错误：" + ex.Message; ShowToast(ex.Message); } finally { IsBusy = false; } }
-    private void RaiseCommandStates() { foreach (var c in new ICommand[] { ScanCommand, SaveCommand, ApplyCommand, CompareCommand, QuickApplyTemplateCommand, ToggleRestoreTaskCommand, ToggleContinuousTaskCommand, ApplySnapshotProfileCommand, ApplyQuickProfileCommand }) (c as AsyncRelayCommand)?.RaiseCanExecuteChanged(); foreach (var c in new ICommand[] { UseCandidateCommand, AddTemplateCommand, SaveLockProfileCommand, RenameSnapshotProfileCommand, DeleteSnapshotProfileCommand, RenameQuickProfileCommand, DeleteQuickProfileCommand }) (c as RelayCommand)?.RaiseCanExecuteChanged(); }
+    private void RaiseCommandStates() { foreach (var c in new ICommand[] { ScanCommand, SaveCommand, ApplyCommand, CompareCommand, QuickApplyTemplateCommand, ToggleRestoreTaskCommand, ToggleContinuousTaskCommand, ApplySnapshotProfileCommand, ApplyQuickProfileCommand }) (c as AsyncRelayCommand)?.RaiseCanExecuteChanged(); foreach (var c in new ICommand[] { UseCandidateCommand, AddTemplateCommand, SaveLockProfileCommand, OverwriteSnapshotProfileCommand, RenameSnapshotProfileCommand, DeleteSnapshotProfileCommand, RenameQuickProfileCommand, DeleteQuickProfileCommand }) (c as RelayCommand)?.RaiseCanExecuteChanged(); }
     private bool SetField<T>(ref T field, T value, [CallerMemberName] string? propertyName = null) { if (EqualityComparer<T>.Default.Equals(field, value)) return false; field = value; OnPropertyChanged(propertyName); return true; }
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 }

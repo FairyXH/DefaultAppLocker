@@ -29,6 +29,32 @@ public sealed class CoreBehaviorTests
     }
 
     [Fact]
+    public void Compare_IgnoresCurrentOnlyAssociations()
+    {
+        var service = new AssociationService();
+        var current = new DefaultAppSnapshot { Associations = [new AppAssociation { Identifier = ".bat", Kind = AssociationKind.FileExtension, ProgId = "batfile" }] };
+        var target = new DefaultAppSnapshot { Associations = [] };
+        Assert.Empty(service.Compare(current, target));
+    }
+
+    [Fact]
+    public void Merge_DuplicateSnapshotKeys_LastEntryWins()
+    {
+        var service = new AssociationService();
+        var snapshot = new DefaultAppSnapshot
+        {
+            Associations =
+            [
+                new AppAssociation { Identifier = ".txt", Kind = AssociationKind.FileExtension, ProgId = "Old" },
+                new AppAssociation { Identifier = "txt", Kind = AssociationKind.FileExtension, ProgId = "New" }
+            ]
+        };
+        var merged = service.Merge(snapshot, []);
+        Assert.Single(merged.Associations);
+        Assert.Equal("New", merged.Associations[0].ProgId);
+    }
+
+    [Fact]
     public void GenerateSetUserFtaConfig_UsesCommaSeparatedLines()
     {
         var text = new AssociationService().GenerateSetUserFtaConfig(new DefaultAppSnapshot { Associations = [new AppAssociation { Identifier = "txt", Kind = AssociationKind.FileExtension, ProgId = "Applications\\Editor.exe" }, new AppAssociation { Identifier = "https", Kind = AssociationKind.Protocol, ProgId = "BrowserHTML" }] });

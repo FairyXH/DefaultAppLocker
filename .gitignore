@@ -20,3 +20,4 @@ Thumbs.db
 # Local tools / temporary files
 *.tmp
 *.temp
+.mimosa/

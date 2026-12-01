@@ -575,6 +575,7 @@
                                         <Button Content="重命名" Command="{Binding RenameSnapshotProfileCommand}" Style="{StaticResource SecondaryButton}" Tag="用别名输入框重命名选中快照。"/>
                                         <Button Content="删除" Command="{Binding DeleteSnapshotProfileCommand}" Style="{StaticResource SecondaryButton}" Tag="删除选中的快照配置文件。"/>
                                     </UniformGrid>
+                                    <Button Content="用当前配置覆盖选中快照" Command="{Binding OverwriteSnapshotProfileCommand}" Style="{StaticResource SecondaryButton}" Margin="0,8,0,0" Tag="扫描当前用户的默认应用关联，覆盖选中的已有快照；只更新快照文件，不立即修改系统关联。"/>
                                 </StackPanel>
                                 <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
                                     <TextBlock Text="快照列表" Style="{StaticResource SectionTitleText}"/>
